@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Neon Lane - 3D Three.js Micro-Arcade</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; touch-action: none; }
+    body { overflow: hidden; background: #070b14; font-family: system-ui, sans-serif; color: #f8fafc; }
+    #hud { position: fixed; top: 16px; left: 16px; right: 16px; display: flex; justify-content: space-between; pointer-events: none; z-index: 10; font-weight: 800; font-size: 1.15rem; text-shadow: 0 2px 8px rgba(0,0,0,0.8); }
+    #overlay { position: fixed; inset: 0; display: grid; place-items: center; background: rgba(7, 11, 20, 0.72); z-index: 20; }
+    #overlay.hidden { display: none; }
+    .panel { background: #111827; border: 1px solid #38bdf8; border-radius: 16px; padding: 28px 32px; text-align: center; max-width: 340px; box-shadow: 0 16px 40px rgba(0,0,0,0.6); }
+    .panel h1 { font-size: 1.5rem; margin-bottom: 8px; color: #38bdf8; }
+    .panel p { color: #94a3b8; font-size: 0.92rem; margin-bottom: 20px; line-height: 1.45; }
+    .btn { background: #38bdf8; color: #082f49; border: none; border-radius: 10px; padding: 12px 28px; font-weight: 800; font-size: 1rem; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <div id="hud"><div id="score">SCORE: 0</div><div id="best">BEST: 0</div></div>
+  <div id="overlay"><div class="panel"><h1>NEON LANE 3D</h1><p id="statusText">Move with Left/Right arrows, A/D, or tap screen sides. Dodge red blocks, grab gold orbs.</p><button id="playBtn" class="btn">PLAY</button></div></div>
+  <script type="module">
+    import * as THREE from "https://unpkg.com/three@0.160.0/build/three.module.js";
+    const scene = new THREE.Scene(); scene.background = new THREE.Color(0x070b14); scene.fog = new THREE.Fog(0x070b14, 14, 48);
+    const camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.1, 100); camera.position.set(0, 4.4, 7.2); camera.lookAt(0, 0.6, -4);
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" }); renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.setSize(innerWidth, innerHeight); document.body.appendChild(renderer.domElement);
+    scene.add(new THREE.HemisphereLight(0x7dd3fc, 0x1e293b, 1.1));
+    const dir = new THREE.DirectionalLight(0xffffff, 1.2); dir.position.set(5, 10, 6); scene.add(dir);
+    const track = new THREE.Mesh(new THREE.PlaneGeometry(8.4, 120), new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.85 })); track.rotation.x = -Math.PI / 2; track.position.z = -40; scene.add(track);
+    const grid = new THREE.GridHelper(120, 48, 0x38bdf8, 0x1e293b); grid.position.set(0, 0.01, -40); scene.add(grid);
+    const player = new THREE.Group();
+    const hull = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.45, 1.35), new THREE.MeshStandardMaterial({ color: 0x38bdf8, metalness: 0.35, roughness: 0.25 })); hull.position.y = 0.45; player.add(hull); scene.add(player);
+    const obsGeo = new THREE.BoxGeometry(1.4, 1.1, 1.1), obsMat = new THREE.MeshStandardMaterial({ color: 0xf43f5e, roughness: 0.35 });
+    const orbGeo = new THREE.OctahedronGeometry(0.42, 0), orbMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, emissive: 0x854d0e, roughness: 0.2 });
+    const LANES = [-2.2, 0, 2.2], items = [];
+    let targetLane = 1, running = false, score = 0, best = Number(localStorage.getItem("neon_lane_best") || 0), speed = 15, spawnTimer = 0, audioCtx = null;
+    const scoreEl = document.getElementById("score"), bestEl = document.getElementById("best"), overlay = document.getElementById("overlay"), statusText = document.getElementById("statusText");
+    bestEl.textContent = `BEST: ${best}`;
+    function beep(freq, dur, type = "sine") {
+      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      const osc = audioCtx.createOscillator(), gain = audioCtx.createGain();
+      osc.type = type; osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0.08, audioCtx.currentTime); gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + dur);
+      osc.connect(gain).connect(audioCtx.destination); osc.start(); osc.stop(audioCtx.currentTime + dur);
+    }
+    function resetGame() {
+      items.forEach(it => scene.remove(it.mesh)); items.length = 0;
+      targetLane = 1; player.position.set(0, 0, 0); score = 0; speed = 15; spawnTimer = 0; running = true;
+      overlay.classList.add("hidden"); beep(520, 0.1, "triangle");
+    }
+    function spawnRow() {
+      const blocked = Math.floor(Math.random() * 3);
+      const mesh = new THREE.Mesh(obsGeo, obsMat); mesh.position.set(LANES[blocked], 0.55, -44); scene.add(mesh);
+      items.push({ kind: "obs", lane: blocked, mesh });
+      if (Math.random() < 0.65) {
+        const orbLane = (blocked + 1 + Math.floor(Math.random() * 2)) % 3;
+        const orb = new THREE.Mesh(orbGeo, orbMat); orb.position.set(LANES[orbLane], 0.65, -44); scene.add(orb);
+        items.push({ kind: "orb", lane: orbLane, mesh: orb });
+      }
+    }
+    function shift(d) { if (!running) return; const n = Math.max(0, Math.min(2, targetLane + d)); if (n !== targetLane) { targetLane = n; beep(360, 0.05); } }
+    addEventListener("keydown", e => { if (e.key === "ArrowLeft" || e.key === "a" || e.key === "A") shift(-1); if (e.key === "ArrowRight" || e.key === "d" || e.key === "D") shift(1); });
+    addEventListener("pointerdown", e => { if (running) shift(e.clientX < innerWidth / 2 ? -1 : 1); });
+    document.getElementById("playBtn").addEventListener("click", resetGame);
+    addEventListener("resize", () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+    let last = performance.now();
+    function tick(now) {
+      requestAnimationFrame(tick);
+      const dt = Math.min((now - last) / 1000, 0.05); last = now;
+      if (running) {
+        speed = Math.min(34, speed + dt * 0.45); score += dt * 10; scoreEl.textContent = `SCORE: ${Math.floor(score)}`;
+        const dx = LANES[targetLane] - player.position.x; player.position.x += dx * Math.min(1, dt * 14); player.rotation.z = -dx * 0.22; player.position.y = Math.sin(now * 0.008) * 0.06;
+        grid.position.z = ((grid.position.z + speed * dt) % 2.5) - 40;
+        spawnTimer -= dt; if (spawnTimer <= 0) { spawnRow(); spawnTimer = Math.max(0.42, 1.05 - (speed - 15) * 0.025); }
+        for (let i = items.length - 1; i >= 0; i--) {
+          const it = items[i]; it.mesh.position.z += speed * dt; if (it.kind === "orb") it.mesh.rotation.y += dt * 3;
+          if (Math.abs(it.mesh.position.z) < 0.95 && Math.abs(it.mesh.position.x - player.position.x) < 0.95) {
+            if (it.kind === "orb") { score += 50; beep(880, 0.09, "triangle"); scene.remove(it.mesh); items.splice(i, 1); continue; }
+            running = false; beep(140, 0.25, "sawtooth"); const f = Math.floor(score);
+            if (f > best) { best = f; localStorage.setItem("neon_lane_best", String(best)); bestEl.textContent = `BEST: ${best}`; }
+            statusText.textContent = `Run finished! Score: ${f} | Best: ${best}`; overlay.classList.remove("hidden"); break;
+          }
+          if (it.mesh.position.z > 9) { scene.remove(it.mesh); items.splice(i, 1); }
+        }
+      }
+      renderer.render(scene, camera);
+    }
+    requestAnimationFrame(tick);
+  </script>
+</body>
+</html>
